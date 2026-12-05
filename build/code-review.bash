@@ -775,7 +775,7 @@ perl -MJSON::PP - "$review_file" "$response_file" "$diff_file" "$email_file" "$m
 use strict;
 use warnings;
 use Digest::SHA qw(sha1_hex);
-use Encode qw(encode);
+use Encode qw(decode encode);
 use JSON::PP qw(decode_json encode_json);
 
 binmode STDOUT, ':encoding(UTF-8)';
@@ -1385,6 +1385,12 @@ sub write_commit_comment_payload {
 		$body .= "\n\n**Suggested fix:** " .
 			 markdown_inline_code($suggestion);
 	}
+	my $author = markdown_text(decode('UTF-8', $commit_author_name));
+	my $username = $ENV{CODE_REVIEW_AUTHOR_USERNAME} // '';
+	if (!length($author) && $username =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?\z/) {
+		$author = '@' . $username;
+	}
+	$body .= "\n\n**Commit author:** $author" if length($author);
 	if (length(log_text($review_diff_url))) {
 		$body .= "\n\nReviewed diff: " . markdown_link('open diff', $review_diff_url);
 	}

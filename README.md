@@ -50,6 +50,8 @@ Push code review remains part of the master build workflow so submitted code is 
 
 The reviewer compares the same case before and after the change. Bugs the change introduces, makes worse, or exposes to new callers can trigger review comments. Up to three existing bugs that still affect the same cases appear under **Unrelated findings** in the review log, GitHub Actions summary, and optional Markdown report. These notes never fail the build or trigger warnings, commit comments, or email.
 
+If a review runs out of output tokens or returns incomplete JSON, CI requests a fresh review once. Each attempt allows up to 32,768 tokens for reasoning and the answer combined. The log shows the API status, output types, reason for stopping, and token counts when available. If both attempts are incomplete, CI fails without posting partial findings or sending email.
+
 Inactive issue and pull request triage is handled by the reusable `Close inactive` workflow. See [the close inactive design note](docs/close-inactive-design.md) for the policy, safety guards, and child workflow example.
 
 ## Architecture
@@ -63,7 +65,7 @@ This is a quick overview of the key files involved in the build process, highlig
 
 - **build-product-deb.bash**, **build-product-rpm.bash**, **build-module-deb.bash**, **build-module-rpm.bash** — these scripts are designed specifically to handle builds for either a product (e.g., Webmin or Usermin) or a plugin (e.g., Virtualmin GPL, Virtualmin Nginx, Virtualmin AWStats, etc.). They are called directly from the workflow and manage the build process for the respective product or plugin.
 
-- **code-review.bash** — this script reviews submitted source, workflow, config, and documentation diffs when a child workflow passes a code review API key. It fails CI only on concrete findings, ignores unsupported/generated assets by default, and delivers findings through pushed-commit comments by default, with email available as an explicit opt-in.
+- **code-review.bash** — this script reviews submitted source, workflow, config, and documentation diffs when a child workflow passes a code review API key. It fails CI on fatal findings or when the review cannot complete. It skips unsupported and generated assets by default and posts findings as commit comments unless disabled. Email is opt-in.
 
 - **close-inactive.yml** — this reusable workflow labels and reminds inactive issues and pull requests, with conservative close rules for very old items. The detailed policy is documented in [docs/close-inactive-design.md](docs/close-inactive-design.md).
 

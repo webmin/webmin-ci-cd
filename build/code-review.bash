@@ -20,7 +20,7 @@ api_version=""
 api_version_header=""
 model="gpt-6.2-sol"
 reasoning_effort="medium"
-max_output_tokens="8192"
+max_output_tokens="32768"
 max_bytes="500000"
 context_lines="10"
 fail_on_api_error="true"
@@ -725,69 +725,136 @@ print encode_json({
 });
 PERL
 
-# Call the review backend and keep the raw response for parsing.
+# Retry an unfinished review once, before creating any reports or notifications.
 echo "Reviewing submitted code .."
-if ! http_code="$(call_code_review_api "$request_file" "$response_file")"; then
-	echo "::error::Code review API request failed."
-	if [[ "$fail_on_api_error" == "true" ]]; then
-		exit 1
+for attempt in 1 2; do
+	if ! http_code="$(call_code_review_api "$request_file" "$response_file")"; then
+		echo "::error::Code review API request failed."
+		if [[ "$fail_on_api_error" == "true" ]]; then
+			exit 1
+		fi
+		exit 0
 	fi
-	exit 0
-fi
 
-# Surface API errors clearly while preserving the configurable fail-open mode.
-if [[ ! "$http_code" =~ ^2 ]]; then
-	echo "::error::Code review API returned HTTP $http_code."
-	perl -MJSON::PP -0777 -e '
-		binmode STDOUT, ":encoding(UTF-8)";
-		my $raw = <STDIN>;
-		my $decoded = eval { JSON::PP::decode_json($raw) };
-		if ($decoded && ref($decoded) eq "HASH" && ref($decoded->{error}) eq "HASH") {
-			print $decoded->{error}->{message} || $raw;
-			print "\n";
-		}
-		else {
-			print substr($raw, 0, 4000), "\n";
-		}
-	' < "$response_file"
-	if [[ "$fail_on_api_error" == "true" ]]; then
-		exit 1
-	fi
-	exit 0
-fi
-
-# Extract the textual review payload from the API response.
-perl -MJSON::PP - "$response_file" > "$review_file" <<'PERL'
+	# Only a complete review reaches the reporting step. Exit 75 requests a retry.
+	response_exit=0
+	perl - "$response_file" "$review_file" "$http_code" <<'PERL' || response_exit=$?
 use strict;
 use warnings;
-use JSON::PP qw(decode_json);
+use JSON::PP qw(decode_json encode_json);
 
 binmode STDOUT, ':encoding(UTF-8)';
 
-my ($response_path) = @ARGV;
-open my $fh, '<', $response_path or die "open $response_path: $!";
+my ($response_path, $review_path, $http_code) = @ARGV;
+open my $fh, '<:raw', $response_path or die "open $response_path: $!";
 my $raw = do { local $/; <$fh> };
-my $response = decode_json($raw);
-my @text;
-push @text, $response->{output_text}
-	if defined $response->{output_text} && !ref($response->{output_text});
+my $response = eval { decode_json($raw) };
+
+# Keep diagnostics on one log line without printing partial review content.
+sub log_value {
+	my ($value) = @_;
+	return 'unknown' if !defined($value) || ref($value);
+	$value =~ s/[\r\n]+/ /g;
+	return $value;
+}
+
+if ($http_code !~ /^2/) {
+	print "::error::Code review API returned HTTP $http_code.\n";
+	print "API error: ", log_value($response->{error}->{message}), "\n"
+		if ref($response) eq 'HASH' && ref($response->{error}) eq 'HASH';
+	exit 1;
+}
+if (ref($response) ne 'HASH') {
+	print "Code review API returned invalid JSON.\n";
+	exit 75;
+}
+
+my $status = log_value($response->{status});
+my $details = $response->{incomplete_details};
+my $reason = ref($details) eq 'HASH' ? $details->{reason} : undef;
+print "API status: $status\n";
+print "Incomplete reason: ", log_value($reason), "\n" if defined $reason;
+my $usage = $response->{usage};
+if (ref($usage) eq 'HASH') {
+	my $tokens = $usage->{output_tokens_details};
+	my $reasoning = ref($tokens) eq 'HASH' ? $tokens->{reasoning_tokens} : undef;
+	print "Token usage: input=", log_value($usage->{input_tokens}),
+	      " output=", log_value($usage->{output_tokens}),
+	      " reasoning=", log_value($reasoning),
+	      " total=", log_value($usage->{total_tokens}), "\n";
+}
+
+# Log the output types even when the response contains no usable review.
+my (@types, @text);
+my $refusal;
 for my $item (@{ $response->{output} || [] }) {
 	next unless ref($item) eq 'HASH';
+	push @types, log_value($item->{type}) if defined $item->{type};
 	for my $part (@{ $item->{content} || [] }) {
 		next unless ref($part) eq 'HASH';
 		my $type = $part->{type} || '';
+		push @types, 'content:' . log_value($type) if length $type;
+		if ($type eq 'refusal' || defined $part->{refusal}) {
+			$refusal //= log_value($part->{refusal});
+		}
 		push @text, $part->{text}
 			if defined $part->{text} && !ref($part->{text}) &&
 			   ($type eq 'output_text' || $type eq 'text');
 	}
 }
-print join("", @text);
+print "Output types: ", join(", ", @types), "\n" if @types;
+
+# A refusal or failed request must not be retried as a truncated review.
+if (ref($response->{error}) eq 'HASH') {
+	print "::error::Code review API error: ", log_value($response->{error}->{message}), "\n";
+	exit 1;
+}
+if (defined $refusal) {
+	print "::error::Code review refusal: $refusal\n";
+	exit 1;
+}
+if ($status eq 'incomplete' && (!$reason || $reason eq 'max_output_tokens')) {
+	exit 75;
+}
+if (defined $response->{status} && $status ne 'completed') {
+	print "::error::Code review API did not complete the review ($status).\n";
+	exit 1;
+}
+
+# Decode the whole result. A nested finding can be valid JSON even when the
+# surrounding review was cut off before the final verdict.
+my $text = $response->{output_text} || join('', @text);
+$text =~ s/\A\s*```(?:json)?\s*(.*?)\s*```\s*\z/$1/is;
+my $review = eval { JSON::PP->new->decode($text) };
+if (ref($review) ne 'HASH' || ($review->{status} || '') !~ /\A(?:pass|fail)\z/ ||
+    ref($review->{findings}) ne 'ARRAY') {
+	print "The response did not contain a complete JSON review.\n";
+	exit 75;
+}
+open my $out, '>:raw', $review_path or die "open $review_path: $!";
+print {$out} encode_json($review);
+close $out or die "close $review_path: $!";
 PERL
+	if (( response_exit == 0 )); then
+		break
+	fi
+	if (( response_exit == 75 )); then
+		if (( attempt == 1 )); then
+			echo "Incomplete code review. Retrying once .."
+			continue
+		fi
+		echo "::error::Code review was still incomplete after two attempts."
+	fi
+	if [[ "$fail_on_api_error" == "true" ]]; then
+		exit 1
+	fi
+	exit 0
+done
 
 # Parse the review JSON, convert findings into GitHub annotations, and prepare
 # optional notification payloads for findings.
 review_exit=0
-perl -MJSON::PP - "$review_file" "$response_file" "$diff_file" "$email_file" "$markdown_file" "$commit_comments_dir" \
+perl -MJSON::PP - "$review_file" "$diff_file" "$email_file" "$markdown_file" "$commit_comments_dir" \
 	"$commit_author_email" "$commit_author_name" "$commit_time" \
 	"$commit_subject" "$email_from_address" "$email_from_name" "$email_bcc_address" "$repo_label" "$short_head_sha" "$run_url" \
 	"$commit_url" "$review_diff_url" "$review_patch_url" \
@@ -800,91 +867,19 @@ use JSON::PP qw(decode_json encode_json);
 
 binmode STDOUT, ':encoding(UTF-8)';
 
-my ($review_path, $response_path, $diff_path, $email_path, $markdown_path, $commit_comments_dir, $email_to,
+my ($review_path, $diff_path, $email_path, $markdown_path, $commit_comments_dir, $email_to,
     $commit_author_name, $commit_time, $commit_subject,
     $email_from_address, $email_from_name, $email_reply_to_address, $repo_label,
     $short_head_sha, $run_url, $commit_url, $review_diff_url,
     $review_patch_url, $email_on_attention, $commit_comments_on_attention) = @ARGV;
 open my $fh, '<', $review_path or die "open $review_path: $!";
-my $text = do { local $/; <$fh> };
+my $review = decode_json(do { local $/; <$fh> });
 
 sub trim {
 	my ($value) = @_;
 	$value =~ s/\A\s+//;
 	$value =~ s/\s+\z//;
 	return $value;
-}
-
-sub decode_review_json {
-	my ($raw) = @_;
-	my @candidates = (trim($raw));
-	while ($raw =~ /```(?:json)?[ \t]*\r?\n(.*?)\r?\n```/gis) {
-		unshift(@candidates, trim($1));
-	}
-	for my $candidate (@candidates) {
-		my $review = eval { decode_json($candidate) };
-		return $review if $review && ref($review) eq 'HASH';
-	}
-	while ($raw =~ /\{/g) {
-		my $start = pos($raw) - 1;
-		my $end = length($raw);
-		while (($end = rindex($raw, '}', $end - 1)) >= $start) {
-			my $review = eval { decode_json(substr($raw, $start, $end - $start + 1)) };
-			return $review if $review && ref($review) eq 'HASH';
-		}
-	}
-	return undef;
-}
-
-sub response_summary {
-	my ($path) = @_;
-	open my $rfh, '<', $path or return "raw API response was unavailable: $!\n";
-	my $raw = do { local $/; <$rfh> };
-	my $response = eval { decode_json($raw) };
-	if (!$response || ref($response) ne 'HASH') {
-		return substr($raw, 0, 4000) . "\n";
-	}
-
-	my @lines;
-	push @lines, "API status: $response->{status}"
-		if defined $response->{status} && !ref($response->{status});
-	if (ref($response->{incomplete_details}) eq 'HASH' &&
-	    defined $response->{incomplete_details}->{reason}) {
-		push @lines, "Incomplete reason: " .
-			$response->{incomplete_details}->{reason};
-	}
-	if (ref($response->{error}) eq 'HASH' &&
-	    defined $response->{error}->{message}) {
-		push @lines, "API error: " . $response->{error}->{message};
-	}
-
-	my @types;
-	for my $item (@{ $response->{output} || [] }) {
-		next unless ref($item) eq 'HASH';
-		push @types, $item->{type}
-			if defined $item->{type} && !ref($item->{type});
-		for my $part (@{ $item->{content} || [] }) {
-			next unless ref($part) eq 'HASH';
-			push @types, "content:" . $part->{type}
-				if defined $part->{type} && !ref($part->{type});
-			push @lines, "Refusal: " . $part->{refusal}
-				if defined $part->{refusal} && !ref($part->{refusal});
-		}
-	}
-	push @lines, "Output types: " . join(", ", @types) if @types;
-	return @lines ? join("\n", @lines) . "\n" : substr($raw, 0, 4000) . "\n";
-}
-
-my $review = decode_review_json($text);
-if (!$review || ref($review) ne 'HASH') {
-	print "::error::Code review returned no parseable JSON output.\n";
-	if (length trim($text)) {
-		print trim($text), "\n";
-	}
-	else {
-		print response_summary($response_path);
-	}
-	exit 1;
 }
 
 sub escape_data {

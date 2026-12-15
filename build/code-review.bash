@@ -590,7 +590,7 @@ For each candidate, trace the same input or action through the old and new code,
 - Keep unrelated findings out of the status, summary, and severity counts. Never list the same issue in both arrays.
 
 Write all review text in plain English for someone who knows the product but hasn't seen the code. Use short, direct sentences and everyday words. Skip introductions, praise, and filler.
-- Lead each finding with what goes wrong and when. Explain what changed and why it matters. If the cause is hard to picture, follow one small example from input to result.
+- Start each message with one short sentence about what goes wrong and when. Leave a blank line before explaining what changed and why it matters. If the cause is hard to picture, follow one small example from input to result.
 - Give a specific fix and say how it prevents the problem. Avoid repeating the finding.
 - Keep exact code names, values, and limits when they matter. Explain unfamiliar terms briefly. Preserve important conditions and uncertainty. Use "could" when a failure is possible but not certain.
 
@@ -1392,7 +1392,7 @@ my $diff_positions = load_diff_positions($diff_path);
 
 # Write one GitHub commit-comment payload for a review finding.
 sub write_commit_comment_payload {
-	my ($severity, $file, $line, $message, $suggestion, $is_blocking) = @_;
+	my ($file, $line, $message, $suggestion, $is_blocking) = @_;
 	return if !defined($commit_comments_dir) || !length($commit_comments_dir);
 	return if !$is_blocking && !config_enabled($commit_comments_on_attention);
 
@@ -1403,24 +1403,27 @@ sub write_commit_comment_payload {
 	my $marker = "<!-- webmin-code-review:$fingerprint -->";
 	my $location = length(log_text($file)) ? log_text($file) : 'submitted diff';
 	$location .= ':' . log_text($line) if defined($line) && $line =~ /^\d+$/;
-	my $body = "$marker\n**Code review finding:** **[$severity]** " .
-		   markdown_code_span($location) . "\n\n" .
-		   markdown_inline_code($message);
-	if (length(log_text($suggestion))) {
-		$body .= "\n\n**Suggested fix:** " .
-			 markdown_inline_code($suggestion);
-	}
+	my $heading = $is_blocking ? "\x{1F6D1} Fatal issue" : "\x{26A0}\x{FE0F} Needs attention";
+	my @details = (markdown_code_span($location));
+	push @details, markdown_link('View diff', $review_diff_url)
+		if length(log_text($review_diff_url));
 	my $author = markdown_text(decode('UTF-8', $commit_author_name));
 	my $username = $ENV{CODE_REVIEW_AUTHOR_USERNAME} // '';
 	if (!length($author) && $username =~ /\A[A-Za-z0-9][A-Za-z0-9_-]*(?:\[bot\])?\z/) {
 		$author = '@' . $username;
 	}
-	$body .= "\n\n**Commit author:** $author" if length($author);
-	if (length(log_text($review_diff_url))) {
-		$body .= "\n\nReviewed diff: " . markdown_link('open diff', $review_diff_url);
+	push @details, "Commit by $author" if length($author);
+
+	# GitHub also sends this Markdown as the body of the notification email.
+	my $body = "$marker\n### $heading\n\n" . join(" \x{B7} ", @details);
+	for my $paragraph (split /\r?\n[ \t]*\r?\n/, $message, 2) {
+		$body .= "\n\n" . markdown_inline_code($paragraph) if length(log_text($paragraph));
 	}
-	$body .= "\n\n**Feedback:** Reply here with `Addressed`, `False positive`, " .
-		 "`Accepted risk`, or any context the reviewer missed.";
+	if (length(log_text($suggestion))) {
+		$body .= "\n\n**Suggested fix**\n\n" . markdown_inline_code($suggestion);
+	}
+	$body .= "\n\n---\n\nReply with `Addressed`, `False positive`, or `Accepted risk`. " .
+		 "You can also explain what the review missed.";
 
 	my %payload = ( body => $body );
 	if (length(log_text($file)) && defined($line) && $line =~ /^\d+$/) {
@@ -1482,8 +1485,7 @@ for my $finding (@$findings) {
 	print '::' . $command;
 	print ' ' . join(',', @props) if @props;
 	print '::' . escape_data($annotation) . "\n";
-	write_commit_comment_payload($severity, $file, $line, $message,
-				     $suggestion, $is_blocking);
+	write_commit_comment_payload($file, $line, $message, $suggestion, $is_blocking);
 }
 
 write_markdown_report($blocking_findings, $attention_findings,

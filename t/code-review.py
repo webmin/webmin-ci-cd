@@ -57,7 +57,11 @@ case "$1" in
             cp response "$out"
         fi
         echo "${HTTP_CODE:-200}" ;;
-    */comments) echo comment >> calls; cp "$data" comment; echo '{}' > "$out" ;;
+    */comments)
+        echo comment >> calls
+        cat "$data" >> comments
+        echo >> comments
+        echo '{}' > "$out" ;;
     *) echo '[]' > "$out" ;;
 esac
 """)
@@ -104,7 +108,7 @@ esac
         """An existing bug should appear in reports without notifying the author."""
         output = self.review()
         self.assertNotIn('::warning', output)
-        self.assertFalse((self.work / 'comment').exists())
+        self.assertFalse((self.work / 'comments').exists())
         self.assertFalse((self.work / 'email').exists())
         request = json.loads((self.work / 'request').read_text())
         self.assertEqual(request['max_output_tokens'], 32768)
@@ -192,6 +196,30 @@ esac
         if sys.platform == 'linux' and Path('/dev/full').is_char_device():
             self.review(failed_summary='/dev/full')
 
+    def test_independent_findings_on_one_line(self):
+        """Report each distinct bug once, even when both point to the same line."""
+        findings = [dict(severity='attention', file='records.cgi', line=24,
+                         message=problem + '\n\nThe old code preserved `$value`.',
+                         suggestion='Preserve `$value`.')
+                    for problem in ['Spaces disappear.', 'Quotes disappear.']]
+        review = dict(status='pass', summary='Updated splitting', reviewed=[], passed_checks=[],
+                      findings=findings, unrelated_findings=[])
+        result = self.run_script(dict(status='completed', output_text=json.dumps(review)),
+                                 GITHUB_SERVER_URL='https://github.com')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        comments = [json.loads(line) for line in (self.work / 'comments').read_text().splitlines()]
+        self.assertEqual(len(comments), 2)
+        self.assertEqual(result.stdout.count('::warning file=records.cgi,line=24'), 2)
+        for finding in findings:
+            matches = [c for c in comments if finding['message'] in c['body']]
+            self.assertEqual(len(matches), 1)
+            body = matches[0]['body']
+            self.assertIn('`records.cgi:24`', body)
+            self.assertIn('[View diff](https://github.com/test/review/compare/', body)
+            self.assertIn('Commit by Test', body)
+            self.assertIn('**Suggested fix**\n\nPreserve `$value`.', body)
+            self.assertIn('`False positive`', body)
+
     def test_mixed_findings(self):
         """Only the new regression should trigger annotations, comments and email."""
         for severity, annotation in [('attention', 'warning'), ('fatal', 'error')]:
@@ -200,9 +228,10 @@ esac
                 output = self.review(severity)
                 self.assertIn(f'::{annotation} file=records.cgi,line=24::New regression', output)
                 self.assertTrue((self.work / 'summary').read_text().startswith('Existing summary'))
-                comment = json.loads((self.work / 'comment').read_text())
+                comment = json.loads((self.work / 'comments').read_text().splitlines()[-1])
                 self.assertEqual(comment['position'], 12)  # Ten context lines, deletion, addition.
-                self.assertIn(f'[{severity}]', comment['body'])
+                heading = 'Fatal issue' if severity == 'fatal' else 'Needs attention'
+                self.assertIn(heading, comment['body'])
                 self.assertNotIn('oversized manual split', comment['body'])
                 email = (self.work / 'email').read_text()
                 self.assertIn('New regression', email)

@@ -587,6 +587,11 @@ For each candidate, trace the same input or action through the old and new code,
 - If the diff does not establish a change in behavior or a clear pre-existing bug, omit the claim. Do not assume missing context made the old code work. Do not look for issues outside the behavior under review.
 - Keep unrelated findings out of the status, summary, and severity counts. Never list the same issue in both arrays.
 
+Write all review text in plain English for someone who knows the product but hasn't seen the code. Use short, direct sentences and everyday words. Skip introductions, praise, and filler.
+- Lead each finding with what goes wrong and when. Explain what changed and why it matters. If the cause is hard to picture, follow one small example from input to result.
+- Give a specific fix and say how it prevents the problem. Avoid repeating the finding.
+- Keep exact code names, values, and limits when they matter. Explain unfamiliar terms briefly. Preserve important conditions and uncertainty. Use "could" when a failure is possible but not certain.
+
 Pay special attention to Perl variable sigils, hash accesses like text{'label'} versus $text{'label'}, shell quoting, GitHub Actions expressions, secret handling, release conditions, and packaging logic. Use fatal severity only for issues that should block CI because the diff proves a direct, high-confidence defect, such as a guaranteed syntax/runtime error, secret leak, command injection, data loss, broken build/release artifact, or an unambiguous remotely exploitable security bug. Use attention severity for change-induced logic concerns, edge cases, incomplete validation, privilege-bound security concerns, design tradeoffs, or anything that deserves human review but should not fail the build. If a concern depends on unknown ACLs, deployment policy, intended feature behavior, helper internals, or code outside the submitted diff, report it as attention at most. Do not report Perl subroutine calls solely because they omit the & function-call operator; Webmin code intentionally contains both &foo(...) and foo(...) forms. Do not report style preferences, speculative concerns, or intentional behavior changes.
 SYSTEM
 
@@ -596,20 +601,20 @@ Review this submitted code diff.
 Return exactly one JSON object with this shape:
 {
   "status": "pass" or "fail",
-  "summary": "one specific sentence about the reviewed change",
+  "summary": "one sentence explaining what changed and who or what it affects",
   "reviewed": [
-    "short description of a file or area reviewed"
+    "which file or behavior you checked"
   ],
   "passed_checks": [
-    "short description of a concrete check that looked safe"
+    "what the code appears to handle correctly and why"
   ],
   "findings": [
     {
       "severity": "fatal" or "attention",
       "file": "path/to/file",
       "line": 123,
-      "message": "the triggering case, its previous outcome, and what now goes wrong",
-      "suggestion": "how to fix it"
+      "message": "what goes wrong and when, how the same case behaved before, and why it changed",
+      "suggestion": "what to change and why it fixes the problem"
     }
   ],
   "unrelated_findings": [

@@ -48,6 +48,8 @@ In some cases, fine-grained tokens are required for builds involving private rep
 
 Push code review remains part of the master build workflow so submitted code is checked before packages are built. Merged pull request changes are reviewed by the push workflow when they land on the target branch. When no code review API key is passed, the review job exits before checkout or script download. Commit comments are enabled by default for push reviews, while email notifications are available only when a child workflow explicitly sets `code-review-email: true`. Each emailed finding links to its commentable GitHub commit discussion; the inline GitHub Actions check annotation remains a read-only CI view.
 
+The reviewer compares the same case before and after the change. Bugs the change introduces, makes worse, or exposes to new callers can trigger review comments. Up to three existing bugs that still affect the same cases appear under **Unrelated findings** in the review log, GitHub Actions summary, and optional Markdown report. These notes never fail the build or trigger warnings, commit comments, or email.
+
 Inactive issue and pull request triage is handled by the reusable `Close inactive` workflow. See [the close inactive design note](docs/close-inactive-design.md) for the policy, safety guards, and child workflow example.
 
 ## Architecture

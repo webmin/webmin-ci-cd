@@ -1403,7 +1403,8 @@ sub write_commit_comment_payload {
 	my $marker = "<!-- webmin-code-review:$fingerprint -->";
 	my $location = length(log_text($file)) ? log_text($file) : 'submitted diff';
 	$location .= ':' . log_text($line) if defined($line) && $line =~ /^\d+$/;
-	my $heading = $is_blocking ? "\x{1F6D1} Fatal issue" : "\x{26A0}\x{FE0F} Needs attention";
+	# Request text symbols in GitHub comments and notification emails.
+	my $heading = $is_blocking ? "\x{26D4}\x{FE0E} Fatal issue" : "\x{26A0}\x{FE0E} Needs attention";
 	my @details = (markdown_code_span($location));
 	push @details, markdown_link('View diff', $review_diff_url)
 		if length(log_text($review_diff_url));

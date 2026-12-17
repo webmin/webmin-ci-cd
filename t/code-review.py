@@ -222,7 +222,10 @@ esac
 
     def test_mixed_findings(self):
         """Only the new regression should trigger annotations, comments and email."""
-        for severity, annotation in [('attention', 'warning'), ('fatal', 'error')]:
+        for severity, annotation, heading in [
+            ('attention', 'warning', '\u26a0\ufe0e Needs attention'),
+            ('fatal', 'error', '\u26d4\ufe0e Fatal issue'),
+        ]:
             with self.subTest(severity=severity):
                 (self.work / 'summary').write_text('Existing summary\n')
                 output = self.review(severity)
@@ -230,8 +233,7 @@ esac
                 self.assertTrue((self.work / 'summary').read_text().startswith('Existing summary'))
                 comment = json.loads((self.work / 'comments').read_text().splitlines()[-1])
                 self.assertEqual(comment['position'], 12)  # Ten context lines, deletion, addition.
-                heading = 'Fatal issue' if severity == 'fatal' else 'Needs attention'
-                self.assertIn(heading, comment['body'])
+                self.assertIn(f'### {heading}\n', comment['body'])
                 self.assertNotIn('oversized manual split', comment['body'])
                 email = (self.work / 'email').read_text()
                 self.assertIn('New regression', email)
